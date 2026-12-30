@@ -1,24 +1,23 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Sense, Stroke, vec2};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
 use tidy_core as core;
 use tidy_core::Lang;
 
-// Palette: cool slate and teal. A tidy desk, not a themed product.
-const BG: Color32 = Color32::from_rgb(241, 245, 249);
-const CARD: Color32 = Color32::WHITE;
-const LINE: Color32 = Color32::from_rgb(220, 227, 234);
-const INK: Color32 = Color32::from_rgb(27, 39, 51);
-const DIM: Color32 = Color32::from_rgb(105, 120, 135);
-const TEAL: Color32 = Color32::from_rgb(14, 159, 142);
-const TEAL_SOFT: Color32 = Color32::from_rgb(222, 245, 241);
-const SIDE: Color32 = Color32::from_rgb(19, 32, 44);
-const SIDE_DIM: Color32 = Color32::from_rgb(139, 158, 176);
-const GREEN: Color32 = Color32::from_rgb(28, 140, 80);
-const RED: Color32 = Color32::from_rgb(205, 62, 52);
+
+// Palette: warm paper, black ink, one orange-red accent. Flat, hairlines, almost square corners.
+const BG: Color32 = Color32::from_rgb(246, 244, 239);
+const FIELD: Color32 = Color32::WHITE;
+const LINE: Color32 = Color32::from_rgb(217, 213, 203);
+const INK: Color32 = Color32::from_rgb(26, 26, 26);
+const DIM: Color32 = Color32::from_rgb(119, 115, 107);
+const ACCENT: Color32 = Color32::from_rgb(217, 72, 15);
+const OK: Color32 = Color32::from_rgb(38, 110, 58);
+const BAD: Color32 = Color32::from_rgb(180, 35, 24);
 
 /// English or Indonesian, side by side where the text is used.
 fn tr(l: Lang, en: &'static str, id: &'static str) -> &'static str {
@@ -26,6 +25,35 @@ fn tr(l: Lang, en: &'static str, id: &'static str) -> &'static str {
         Lang::En => en,
         Lang::Id => id,
     }
+}
+
+fn bold_family() -> FontFamily {
+    FontFamily::Name("bold".into())
+}
+
+/// Bold text (the font has real bold weights; egui's `strong()` only changes the colour).
+fn b(text: impl Into<String>) -> RichText {
+    RichText::new(text).family(bold_family())
+}
+
+fn setup_fonts(ctx: &egui::Context) {
+    let mut f = egui::FontDefinitions::default();
+    f.font_data.insert("inter".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf"))));
+    f.font_data.insert("inter-bold".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Bold.ttf"))));
+    f.families.entry(FontFamily::Proportional).or_default().insert(0, "inter".into());
+    f.families.insert(bold_family(), vec!["inter-bold".into(), "inter".into()]);
+    ctx.set_fonts(f);
+    ctx.style_mut(|s| {
+        use egui::TextStyle::*;
+        s.text_styles = [
+            (Heading, FontId::new(26.0, bold_family())),
+            (Body, FontId::proportional(15.0)),
+            (Button, FontId::proportional(15.0)),
+            (Small, FontId::proportional(12.5)),
+            (Monospace, FontId::monospace(14.0)),
+        ]
+        .into();
+    });
 }
 
 enum UpdateMsg {
@@ -80,10 +108,14 @@ struct App {
     folders: bool,
     skip_new: bool,
     plan: Option<core::Plan>,
+    /// Which folders of the preview are opened.
+    open: HashSet<String>,
     /// What the last action said, and whether it was an error.
     note: Option<(String, bool)>,
     log: PathBuf,
     can_undo: bool,
+    /// Bring the preview into view after it is made.
+    scroll_preview: bool,
 }
 
 impl App {
@@ -107,8 +139,10 @@ impl App {
             folders: false,
             skip_new: true,
             plan: None,
+            open: HashSet::new(),
             note: None,
             can_undo: core::has_undo(&log),
+            scroll_preview: false,
             log,
         }
     }
@@ -136,6 +170,7 @@ impl App {
     fn preview(&mut self) {
         self.touched = true;
         self.note = None;
+        self.open.clear();
         let root = PathBuf::from(self.path.trim());
         if let Err(e) = core::check_root(&root, core::home_dir().as_deref()) {
             self.plan = None;
@@ -147,6 +182,7 @@ impl App {
                 if p.moves.is_empty() {
                     self.note = Some((tr(self.lang, "Nothing to tidy in this folder.", "Tidak ada yang perlu dirapikan di folder ini.").into(), false));
                 }
+                self.scroll_preview = !p.moves.is_empty();
                 self.plan = Some(p);
             }
             Err(e) => {
@@ -213,90 +249,91 @@ impl App {
     }
 }
 
+// ------------------------------------------------------------------------------------------------
+// Look
+
 fn apply_theme(ctx: &egui::Context) {
     let mut v = egui::Visuals::light();
     v.panel_fill = BG;
-    v.window_fill = CARD;
+    v.window_fill = BG;
     v.override_text_color = Some(INK);
-    v.selection.bg_fill = TEAL;
-    v.selection.stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
-    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
+    v.selection.bg_fill = ACCENT;
+    v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-        w.corner_radius = egui::CornerRadius::same(7);
+        w.corner_radius = CornerRadius::same(2);
     }
-    let soft = Color32::from_rgb(232, 238, 244);
-    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(170, 184, 198));
-    v.widgets.inactive.weak_bg_fill = soft;
-    v.widgets.inactive.bg_fill = soft;
-    v.widgets.hovered.weak_bg_fill = TEAL_SOFT;
-    v.widgets.hovered.bg_fill = TEAL_SOFT;
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, TEAL);
-    v.widgets.active.weak_bg_fill = TEAL;
-    v.widgets.active.bg_fill = TEAL;
-    v.extreme_bg_color = Color32::WHITE; // text boxes
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.widgets.inactive.bg_fill = FIELD;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, INK);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, INK);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(236, 233, 225);
+    v.widgets.hovered.bg_fill = FIELD;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, INK);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(226, 222, 212);
+    v.widgets.active.bg_fill = FIELD;
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, INK);
+    v.extreme_bg_color = FIELD; // text boxes
+    v.window_shadow = egui::epaint::Shadow::NONE;
+    v.popup_shadow = egui::epaint::Shadow::NONE;
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.scroll = egui::style::ScrollStyle::solid();
-        s.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        s.spacing.button_padding = egui::vec2(14.0, 7.0);
+        s.spacing.item_spacing = vec2(10.0, 8.0);
+        s.spacing.button_padding = vec2(18.0, 8.0);
         s.spacing.interact_size.y = 26.0;
+        s.spacing.icon_width = 18.0;
+        s.spacing.icon_width_inner = 10.0;
     });
 }
 
-fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(CARD).stroke(egui::Stroke::new(1.0_f32, LINE)).corner_radius(10).inner_margin(18).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui);
-    });
-    ui.add_space(12.0);
+fn hairline(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, LINE);
 }
 
-/// Section heading: small teal tag with the step number, then the title.
-fn step_title(ui: &mut egui::Ui, n: &str, text: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 22.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 5.0, TEAL_SOFT);
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, n, egui::FontId::proportional(13.0), TEAL);
-        ui.label(RichText::new(text).size(17.0).strong());
-    });
-    ui.add_space(4.0);
+/// Small grey caption above a section.
+fn label_caps(ui: &mut egui::Ui, text: &str) {
+    ui.label(b(text.to_uppercase()).size(11.5).color(DIM));
 }
 
-/// A checkbox with a short grey explanation under it. True when changed.
-fn option(ui: &mut egui::Ui, value: &mut bool, label: &str, hint: &str) -> bool {
-    let changed = ui.checkbox(value, RichText::new(label).strong()).changed();
-    ui.spacing_mut().item_spacing.y = 1.0;
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(26.0);
-        ui.label(RichText::new(hint).size(12.5).color(DIM));
+/// A checkbox with a grey explanation under it. True when changed.
+fn setting(ui: &mut egui::Ui, on: &mut bool, title: &str, hint: &str) -> bool {
+    let mut changed = false;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        changed = ui.checkbox(on, b(title).size(15.0)).changed();
+        ui.horizontal(|ui| {
+            ui.add_space(28.0);
+            ui.label(RichText::new(hint).size(13.0).color(DIM));
+        });
     });
-    ui.add_space(2.0);
     changed
 }
 
 fn primary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).strong().color(Color32::WHITE)).fill(TEAL).corner_radius(7).min_size(egui::vec2(160.0, 34.0))
+    egui::Button::new(b(text.to_string()).color(Color32::WHITE).size(15.0)).fill(ACCENT).stroke(Stroke::new(1.0_f32, ACCENT)).min_size(vec2(170.0, 38.0))
 }
 
 fn secondary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).strong()).min_size(egui::vec2(160.0, 34.0))
+    egui::Button::new(b(text.to_string()).size(15.0)).min_size(vec2(110.0, 38.0))
 }
 
-/// Language button for the dark sidebar.
-fn lang_button(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
-    let (fill, text) = if selected { (TEAL, Color32::WHITE) } else { (Color32::from_rgb(33, 51, 68), SIDE_DIM) };
-    ui.add(egui::Button::new(RichText::new(label).strong().color(text)).fill(fill).stroke(egui::Stroke::NONE).corner_radius(7).min_size(egui::vec2(ui.available_width(), 32.0))).clicked()
-}
-
-/// The little mark in the sidebar: three sorted lines of different length.
-fn logo(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 8.0, TEAL);
-    for (i, w) in [20.0, 14.0, 8.0].iter().enumerate() {
-        let y = rect.top() + 10.0 + i as f32 * 7.0;
-        let r = egui::Rect::from_min_size(egui::pos2(rect.left() + 7.0, y), egui::vec2(*w, 3.5));
-        ui.painter().rect_filled(r, 1.5, Color32::WHITE);
+/// Plain text choice; the chosen one is bold with an accent underline.
+fn text_choice(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::new(15.0, if selected { bold_family() } else { FontFamily::Proportional }), if selected { INK } else { DIM });
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, 24.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let color = if selected || resp.hovered() { INK } else { DIM };
+    ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::new(15.0, if selected { bold_family() } else { FontFamily::Proportional }), color);
+    if selected {
+        ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(rect.left(), rect.bottom() - 1.0), vec2(rect.width(), 2.0)), 0.0, ACCENT);
     }
+    resp
+}
+
+fn app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon64.png")).unwrap_or_default()
 }
 
 impl eframe::App for App {
@@ -327,52 +364,52 @@ impl eframe::App for App {
         let l = self.lang;
         let mut new_lang = self.lang;
 
-        // Left rail: name, language, update switch, version.
+        // ---- Left column
         egui::SidePanel::left("rail")
-            .exact_width(210.0)
+            .exact_width(214.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(SIDE).inner_margin(egui::Margin::same(18)))
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(22, 26)))
             .show(ctx, |ui| {
-                ui.visuals_mut().override_text_color = Some(Color32::WHITE);
-                ui.horizontal(|ui| {
-                    logo(ui);
-                    ui.label(RichText::new("Tidy").size(26.0).strong());
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new(tr(l, "Keep your folders in order.", "Jaga folder tetap rapi.")).color(SIDE_DIM));
+                ui.label(b("Tidy").size(28.0));
                 ui.add_space(26.0);
-                ui.label(RichText::new(tr(l, "LANGUAGE", "BAHASA")).size(11.0).color(SIDE_DIM));
-                if lang_button(ui, "English", l == Lang::En) {
-                    new_lang = Lang::En;
-                }
-                if lang_button(ui, "Bahasa Indonesia", l == Lang::Id) {
-                    new_lang = Lang::Id;
+                label_caps(ui, tr(l, "Language", "Bahasa"));
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    if text_choice(ui, "English", l == Lang::En).clicked() {
+                        new_lang = Lang::En;
+                    }
+                    if text_choice(ui, "Indonesia", l == Lang::Id).clicked() {
+                        new_lang = Lang::Id;
+                    }
+                });
+                ui.add_space(30.0);
+                for text in [
+                    tr(l, "Nothing is deleted.", "Tidak ada yang dihapus."),
+                    tr(l, "Nothing is overwritten.", "Tidak ada yang ditimpa."),
+                    tr(l, "Every tidy can be undone.", "Semua bisa diurungkan."),
+                ] {
+                    ui.label(RichText::new(text).size(13.5).color(DIM));
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.0).color(SIDE_DIM));
-                    if ui.checkbox(&mut self.auto_update, RichText::new(tr(l, "Update automatically", "Perbarui otomatis")).size(13.0).color(Color32::WHITE)).changed() {
+                    ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.5).color(DIM));
+                    if ui.checkbox(&mut self.auto_update, RichText::new(tr(l, "Update automatically", "Perbarui otomatis")).size(13.5)).changed() {
                         core::update::set_auto_update(self.auto_update);
                         self.touched = true;
                     }
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(tr(
-                            l,
-                            "Nothing is deleted or overwritten. Everything can be undone.",
-                            "Tidak ada yang dihapus atau ditimpa. Semuanya bisa diurungkan.",
-                        ))
-                        .size(12.5)
-                        .color(SIDE_DIM),
-                    );
                 });
             });
 
-        // Always-visible action bar: preview, tidy, undo, and what the last action said.
+        // ---- Bottom bar
         egui::TopBottomPanel::bottom("actions")
-            .frame(egui::Frame::new().fill(CARD).stroke(egui::Stroke::new(1.0_f32, LINE)).inner_margin(egui::Margin::symmetric(22, 12)))
+            .frame(egui::Frame::new().fill(BG).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::symmetric(28, 14)))
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add(secondary(tr(l, "Preview first", "Lihat pratinjau dulu"))).clicked() {
+                if let Some((msg, is_err)) = &self.note {
+                    ui.label(b(msg.clone()).size(14.0).color(if *is_err { BAD } else { OK }));
+                    ui.add_space(6.0);
+                }
+                ui.horizontal(|ui| {
+                    if ui.add(secondary(tr(l, "Preview", "Pratinjau"))).clicked() {
                         self.preview();
                     }
                     let n = self.plan.as_ref().map(|p| p.moves.len()).unwrap_or(0);
@@ -387,118 +424,128 @@ impl eframe::App for App {
                     if ui.add_enabled(n > 0, primary(&label)).clicked() {
                         self.tidy();
                     }
-                    if ui.add_enabled(self.can_undo, secondary(tr(l, "Undo last tidy", "Urungkan rapi terakhir"))).clicked() {
-                        self.undo();
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(self.can_undo, secondary(tr(l, "Undo last tidy", "Urungkan"))).clicked() {
+                            self.undo();
+                        }
+                    });
                 });
-                if let Some((msg, is_err)) = &self.note {
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(msg).color(if *is_err { RED } else { GREEN }).strong());
-                }
             });
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(22, 18))).show(ctx, |ui| {
+        // ---- Main
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 30, right: 12, top: 24, bottom: 0 })).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.label(RichText::new(tr(l, "Tidy up a folder", "Rapikan sebuah folder")).size(26.0).strong());
-                ui.label(
-                    RichText::new(tr(
-                        l,
-                        "Loose files go into folders by kind, and files with similar names are kept together.",
-                        "File yang berserakan masuk ke folder menurut jenisnya, dan file bernama mirip dikumpulkan.",
-                    ))
-                    .color(DIM),
-                );
-                ui.add_space(14.0);
+                ui.add_space(0.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(ui.available_width() - 18.0);
+                    ui.label(b(tr(l, "Tidy up a folder", "Rapikan sebuah folder")).size(30.0));
+                    ui.label(
+                        RichText::new(tr(
+                            l,
+                            "Loose files go into folders by kind. Similar names are kept together.",
+                            "File yang berserakan masuk ke folder menurut jenisnya. Nama yang mirip dikumpulkan.",
+                        ))
+                        .size(14.5)
+                        .color(DIM),
+                    );
+                    ui.add_space(18.0);
 
-                match &self.upd {
-                    UpdateState::Ready { version, exe, .. } => {
-                        card(ui, |ui| {
+                    match &self.upd {
+                        UpdateState::Ready { version, exe, .. } => {
+                            let text = match (self.touched, l) {
+                                (true, Lang::En) => format!("Tidy {version} has been installed."),
+                                (true, Lang::Id) => format!("Tidy {version} sudah terpasang."),
+                                (false, Lang::En) => format!("Updated to Tidy {version}. Restarting..."),
+                                (false, Lang::Id) => format!("Tidy diperbarui ke {version}. Memulai ulang..."),
+                            };
                             ui.horizontal(|ui| {
-                                let text = match (self.touched, l) {
-                                    (true, Lang::En) => format!("Tidy {version} has been installed."),
-                                    (true, Lang::Id) => format!("Tidy {version} sudah terpasang."),
-                                    (false, Lang::En) => format!("Updated to Tidy {version}. Restarting..."),
-                                    (false, Lang::Id) => format!("Tidy diperbarui ke {version}. Memulai ulang..."),
-                                };
-                                ui.label(RichText::new(text).color(GREEN).strong());
+                                ui.label(b(text).color(OK));
                                 if ui.button(tr(l, "Restart now", "Mulai ulang sekarang")).clicked() {
                                     restart = Some(exe.clone());
                                 }
                             });
-                        });
-                    }
-                    UpdateState::Failed(e) => {
-                        let repo = core::update::REPO;
-                        let text = match l {
-                            Lang::En => format!("A newer version exists but could not be installed ({e}). Get it at github.com/{repo}/releases"),
-                            Lang::Id => format!("Ada versi baru tapi gagal dipasang ({e}). Unduh di github.com/{repo}/releases"),
-                        };
-                        card(ui, |ui| {
+                            ui.add_space(10.0);
+                        }
+                        UpdateState::Failed(e) => {
+                            let repo = core::update::REPO;
+                            let text = match l {
+                                Lang::En => format!("A newer version exists but could not be installed ({e}). Get it at github.com/{repo}/releases"),
+                                Lang::Id => format!("Ada versi baru tapi gagal dipasang ({e}). Unduh di github.com/{repo}/releases"),
+                            };
                             ui.label(RichText::new(text).color(DIM));
-                        });
+                            ui.add_space(10.0);
+                        }
+                        UpdateState::Idle => {}
                     }
-                    UpdateState::Idle => {}
-                }
 
-                // 1. Folder
-                card(ui, |ui| {
-                    step_title(ui, "1", tr(l, "Choose a folder", "Pilih folder"));
+                    // 1. Folder
+                    label_caps(ui, tr(l, "Folder", "Folder"));
                     ui.horizontal(|ui| {
-                        let w = ui.available_width() - 150.0;
-                        let r = ui.add_sized([w.max(100.0), 32.0], egui::TextEdit::singleline(&mut self.path).margin(egui::vec2(8.0, 7.0)));
-                        if r.changed() {
+                        let w = ui.available_width() - 130.0;
+                        let resp = ui.add_sized(
+                            [w.max(100.0), 38.0],
+                            egui::TextEdit::singleline(&mut self.path).margin(vec2(12.0, 10.0)).font(FontId::proportional(14.5)),
+                        );
+                        if resp.changed() {
                             self.plan = None;
                         }
-                        if ui.add_sized([140.0, 32.0], egui::Button::new(RichText::new(tr(l, "Browse...", "Telusuri...")).strong())).clicked() {
+                        if ui.add_sized([118.0, 38.0], egui::Button::new(b(tr(l, "Browse...", "Telusuri...")))).clicked() {
                             if let Some(p) = rfd::FileDialog::new().set_title(tr(l, "Choose the folder to tidy", "Pilih folder yang mau dirapikan")).pick_folder() {
                                 self.set_folder(&p);
                             }
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr(l, "Quick pick:", "Pilih cepat:")).color(DIM));
+                        ui.spacing_mut().item_spacing.x = 16.0;
                         for (label, dir) in [("Downloads", "Downloads"), ("Desktop", "Desktop"), (tr(l, "Documents", "Dokumen"), "Documents")] {
                             if let Some(p) = core::user_folder(dir) {
-                                if ui.button(label).clicked() {
+                                if text_choice(ui, label, false).clicked() {
                                     self.set_folder(&p);
                                 }
                             }
                         }
                     });
-                });
+                    ui.add_space(22.0);
 
-                // 2. Options
-                card(ui, |ui| {
-                    step_title(ui, "2", tr(l, "How to sort", "Cara merapikan"));
+                    // 2. Options
+                    label_caps(ui, tr(l, "How to sort", "Cara merapikan"));
+                    ui.add_space(2.0);
                     let mut changed = false;
-                    changed |= option(
+                    changed |= setting(
                         ui,
                         &mut self.subtypes,
                         tr(l, "Split by kind", "Pisahkan per jenis"),
-                        tr(
-                            l,
-                            "Documents into PDF, Word, Spreadsheets...; Images into Photos, Screenshots...",
-                            "Dokumen jadi PDF, Word, Spreadsheet...; Gambar jadi Foto, Tangkapan Layar...",
-                        ),
+                        tr(l, "Documents into PDF, Word, Spreadsheets...; Images into Photos, Screenshots...", "Dokumen jadi PDF, Word, Spreadsheet...; Gambar jadi Foto, Tangkapan Layar..."),
                     );
-                    changed |= option(
+                    ui.add_space(4.0);
+                    changed |= setting(
                         ui,
                         &mut self.group_names,
                         tr(l, "Group similar names", "Kelompokkan nama yang mirip"),
                         tr(
                             l,
-                            "Invoice 01.pdf, Invoice 02.pdf, Invoice 03.pdf go into one folder \"Invoice\".",
-                            "Invoice 01.pdf, Invoice 02.pdf, Invoice 03.pdf masuk ke satu folder \"Invoice\".",
+                            "Invoice 01.pdf, Invoice 02.pdf and Invoice 03.pdf go into one folder \"Invoice\".",
+                            "Invoice 01.pdf, Invoice 02.pdf, dan Invoice 03.pdf masuk ke satu folder \"Invoice\".",
                         ),
                     );
                     ui.horizontal(|ui| {
-                        ui.add_space(26.0);
-                        ui.label(RichText::new(tr(l, "Only when there are at least", "Hanya jika ada minimal")).size(12.5).color(DIM));
-                        changed |= ui.add_enabled(self.group_names, egui::DragValue::new(&mut self.group_min).range(2..=10)).changed();
-                        ui.label(RichText::new(tr(l, "with that name", "dengan nama itu")).size(12.5).color(DIM));
+                        ui.add_space(28.0);
+                        ui.add_enabled_ui(self.group_names, |ui| {
+                            ui.label(RichText::new(tr(l, "At least", "Minimal")).size(13.0).color(DIM));
+                            if ui.add(egui::Button::new("-").min_size(vec2(26.0, 24.0))).clicked() && self.group_min > 2 {
+                                self.group_min -= 1;
+                                changed = true;
+                            }
+                            ui.label(b(self.group_min.to_string()).size(15.0));
+                            if ui.add(egui::Button::new("+").min_size(vec2(26.0, 24.0))).clicked() && self.group_min < 10 {
+                                self.group_min += 1;
+                                changed = true;
+                            }
+                            ui.label(RichText::new(tr(l, "files with the same name", "file dengan nama yang sama")).size(13.0).color(DIM));
+                        });
                     });
                     ui.add_space(4.0);
-                    changed |= option(
+                    changed |= setting(
                         ui,
                         &mut self.folders,
                         tr(l, "Also gather loose folders", "Rapikan juga folder yang berserakan"),
@@ -508,19 +555,17 @@ impl eframe::App for App {
                             "Menurut nama atau isinya, ke dalam \"Folder\". Pintasan yang menuju folder itu bisa tidak berfungsi.",
                         ),
                     );
-                    changed |= option(
-                        ui,
-                        &mut self.by_month,
-                        tr(l, "Split by month", "Pisahkan per bulan"),
-                        tr(l, "For example Images / Photos / 2026-12.", "Contoh: Gambar / Foto / 2026-12."),
-                    );
-                    changed |= option(
+                    ui.add_space(4.0);
+                    changed |= setting(ui, &mut self.by_month, tr(l, "Split by month", "Pisahkan per bulan"), tr(l, "For example Images / Photos / 2026-12.", "Contoh: Gambar / Foto / 2026-12."));
+                    ui.add_space(4.0);
+                    changed |= setting(
                         ui,
                         &mut self.other_folder,
                         tr(l, "Collect unknown types in \"Other\"", "Kumpulkan jenis tak dikenal di \"Lainnya\""),
                         tr(l, "If off, those files stay where they are.", "Kalau mati, file itu tetap di tempatnya."),
                     );
-                    changed |= option(
+                    ui.add_space(4.0);
+                    changed |= setting(
                         ui,
                         &mut self.skip_new,
                         tr(l, "Skip files changed in the last 10 minutes", "Lewati file yang diubah dalam 10 menit terakhir"),
@@ -530,73 +575,96 @@ impl eframe::App for App {
                         self.plan = None;
                         self.touched = true;
                     }
-                });
+                    ui.add_space(24.0);
 
-                // Preview: what would move where (the buttons live in the bar at the bottom).
-                if self.plan.as_ref().is_some_and(|p| !p.moves.is_empty()) {
-                    card(ui, |ui| {
-                    if let Some(plan) = &self.plan {
-                        if !plan.moves.is_empty() {
+                    // 3. Preview
+                    let scroll_now = std::mem::take(&mut self.scroll_preview);
+                    match &self.plan {
+                        Some(plan) if !plan.moves.is_empty() => {
                             let groups = plan.summary();
-                            let head = match l {
-                                Lang::En => format!("{} items will move into {} folders. Nothing has changed yet.", plan.moves.len(), groups.len()),
-                                Lang::Id => format!("{} item akan dipindah ke {} folder. Belum ada yang berubah.", plan.moves.len(), groups.len()),
-                            };
-                            ui.label(RichText::new(head).strong());
                             let sk = &plan.skipped;
-                            let mut left = Vec::new();
-                            if sk.too_new > 0 {
-                                left.push(match l {
-                                    Lang::En => format!("{} changed recently", sk.too_new),
-                                    Lang::Id => format!("{} baru diubah", sk.too_new),
-                                });
+                            let left = sk.too_new + sk.partial + sk.hidden + sk.folders + sk.unknown;
+                            if scroll_now {
+                                ui.scroll_to_cursor(Some(egui::Align::TOP));
                             }
-                            if sk.partial > 0 {
-                                left.push(match l {
-                                    Lang::En => format!("{} unfinished downloads or shortcuts", sk.partial),
-                                    Lang::Id => format!("{} unduhan belum selesai atau pintasan", sk.partial),
-                                });
-                            }
-                            if sk.hidden > 0 {
-                                left.push(match l {
-                                    Lang::En => format!("{} hidden", sk.hidden),
-                                    Lang::Id => format!("{} tersembunyi", sk.hidden),
-                                });
-                            }
-                            if sk.folders > 0 {
-                                left.push(match l {
-                                    Lang::En => format!("{} folders of no clear kind", sk.folders),
-                                    Lang::Id => format!("{} folder yang jenisnya tidak jelas", sk.folders),
-                                });
-                            }
-                            if sk.unknown > 0 {
-                                left.push(match l {
-                                    Lang::En => format!("{} of an unknown type", sk.unknown),
-                                    Lang::Id => format!("{} berjenis tak dikenal", sk.unknown),
-                                });
-                            }
-                            if !left.is_empty() {
-                                let prefix = tr(l, "Left alone: ", "Tidak disentuh: ");
-                                ui.label(RichText::new(format!("{prefix}{}.", left.join(", "))).size(12.5).color(DIM));
-                            }
-                            ui.add_space(6.0);
-                            for (name, n) in groups {
-                                egui::CollapsingHeader::new(RichText::new(format!("{name}    {n}")).strong()).id_salt(&name).show(ui, |ui| {
-                                    for m in plan.moves.iter().filter(|m| m.group == name) {
-                                        let mut from = m.from.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                                        if m.is_dir {
-                                            from.push_str("  [folder]");
-                                        }
-                                        let to = m.to.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                                        let line = if from.trim_end_matches("  [folder]") == to { from } else { format!("{from}  ->  {to}") };
-                                        ui.label(RichText::new(line).size(13.0).color(DIM));
+                            label_caps(ui, tr(l, "Preview. Nothing has changed yet.", "Pratinjau. Belum ada yang berubah."));
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (n, en, id) in [(plan.moves.len(), "to move", "dipindah"), (groups.len(), "folders", "folder"), (left, "left alone", "tidak disentuh")] {
+                                    ui.label(b(n.to_string()).size(24.0));
+                                    ui.label(RichText::new(tr(l, en, id)).color(DIM));
+                                    ui.add_space(26.0);
+                                }
+                            });
+                            if left > 0 {
+                                let mut parts = Vec::new();
+                                let mut add = |n: usize, en: &str, id: &str| {
+                                    if n > 0 {
+                                        parts.push(format!("{n} {}", if l == Lang::En { en } else { id }));
                                     }
-                                });
+                                };
+                                add(sk.too_new, "changed recently", "baru diubah");
+                                add(sk.partial, "unfinished downloads or shortcuts", "unduhan belum selesai atau pintasan");
+                                add(sk.hidden, "hidden", "tersembunyi");
+                                add(sk.folders, "folders of no clear kind", "folder yang jenisnya tidak jelas");
+                                add(sk.unknown, "of an unknown type", "berjenis tak dikenal");
+                                ui.label(RichText::new(parts.join(", ")).size(13.0).color(DIM));
                             }
+                            ui.add_space(8.0);
+                            for (name, n) in groups {
+                                hairline(ui);
+                                let open = self.open.contains(&name);
+                                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(238, 235, 227));
+                                }
+                                ui.painter().text(rect.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, name.replace('/', " / "), FontId::proportional(14.5), INK);
+                                ui.painter().text(rect.right_center() - vec2(30.0, 0.0), Align2::RIGHT_CENTER, n.to_string(), FontId::proportional(14.0), DIM);
+                                ui.painter().text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, if open { "-" } else { "+" }, FontId::new(16.0, bold_family()), if open { ACCENT } else { DIM });
+                                if resp.clicked() {
+                                    if open {
+                                        self.open.remove(&name);
+                                    } else {
+                                        self.open.insert(name.clone());
+                                    }
+                                }
+                                if open {
+                                    let mut shown = 0;
+                                    for m in plan.moves.iter().filter(|m| m.group == name) {
+                                        if shown >= 200 {
+                                            break;
+                                        }
+                                        shown += 1;
+                                        let from = m.from.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                                        let to = m.to.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                                        let tag = if m.is_dir { " (folder)" } else { "" };
+                                        let line = if from == to { format!("{from}{tag}") } else { format!("{from}{tag}   to   {to}") };
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(18.0);
+                                            ui.label(RichText::new(line).size(13.0).color(DIM));
+                                        });
+                                    }
+                                    if n > shown {
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(18.0);
+                                            ui.label(RichText::new(format!("+ {}", n - shown)).size(13.0).color(DIM));
+                                        });
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                            }
+                            hairline(ui);
+                            ui.add_space(24.0);
+                        }
+                        _ => {
+                            label_caps(ui, tr(l, "Preview", "Pratinjau"));
+                            ui.label(RichText::new(tr(l, "Press Preview to see where every file would go.", "Tekan Pratinjau untuk melihat ke mana setiap file akan pergi.")).color(DIM));
+                            ui.add_space(24.0);
                         }
                     }
-                    });
-                }
+                });
             });
         });
 
@@ -618,13 +686,18 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([960.0, 760.0]).with_min_inner_size([780.0, 520.0]).with_title("Tidy"),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1040.0, 780.0])
+            .with_min_inner_size([860.0, 560.0])
+            .with_title("Tidy")
+            .with_icon(Arc::new(app_icon())),
         ..Default::default()
     };
     eframe::run_native(
         "Tidy",
         options,
         Box::new(|cc| {
+            setup_fonts(&cc.egui_ctx);
             apply_theme(&cc.egui_ctx);
             Ok(Box::new(App::new(&cc.egui_ctx)))
         }),
