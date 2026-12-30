@@ -47,8 +47,9 @@ cargo test --no-default-features --lib
 rustup target add x86_64-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 
-# publish: bump `version` in Cargo.toml first, then
-gh release create v0.2.1 target/x86_64-pc-windows-gnu/release/tidy.exe#Tidy.exe --title "Tidy 0.2.1" --notes "What changed"
 ```
 
-The release asset must be named `Tidy.exe`. On Windows itself, `cargo build --release` works the same way.
+To publish a version: bump `version` in `Cargo.toml`, push, then run **Actions -> Release -> Run workflow**.
+It tests, builds `Tidy.exe` and creates the release `v<version>` for you. (By hand: build as above and attach the
+file, named exactly `Tidy.exe`, to a new release on GitHub.) Running Tidy copies from earlier versions then
+update themselves the next time they start.

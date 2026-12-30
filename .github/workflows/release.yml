@@ -1,0 +1,32 @@
+name: Release
+
+# Run by hand: Actions -> Release -> Run workflow.
+# Builds Tidy.exe from the version in Cargo.toml and publishes it as release v<version>.
+# Bump `version` in Cargo.toml (and push) before running it for a new release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+      - name: Test
+        run: cargo test --no-default-features --lib
+      - name: Build
+        run: cargo build --release --target x86_64-pc-windows-gnu
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          cp target/x86_64-pc-windows-gnu/release/tidy.exe Tidy.exe
+          gh release create "v$VERSION" Tidy.exe --title "Tidy $VERSION" --generate-notes
